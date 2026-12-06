@@ -59,7 +59,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 // Device identity (same hardcoded constants used by the existing sync scripts).
-const DEVICE_IP = '10.1.201.89';
+const DEVICE_IP = '10.1.250.15';
 const DEVICE_PORT = 4370;
 const DEVICE_SERIAL = 'EUF7241800043';
 const TIMEOUT_MS = 120000; // 2 minutes max for the whole operation

@@ -17,7 +17,7 @@ import {
 import { createLock, removeLock } from './syncLock.js';
 
 // Configuration
-const DEVICE_IP = '10.1.201.89';
+const DEVICE_IP = '10.1.250.15';
 const DEVICE_PORT = 4370;
 const TIMEOUT_MS = 90000; // 90 seconds max for entire operation
 
