@@ -3,7 +3,9 @@
  *
  * This module is intentionally independent of the Next.js app. The connection
  * string is read from the environment (DATABASE_URL); it is never hardcoded.
- * The only tables it touches are `device_punches` (append-only) and `sync_runs`.
+ * The tables it touches are `device_punches` (append-only), `sync_runs`, and
+ * `employee` (insert-only: missing device users are created, existing rows are
+ * never modified).
  */
 
 import { Pool, type PoolClient } from 'pg';
@@ -126,6 +128,33 @@ export async function finishSyncRun(
       result.error ?? null,
     ],
   );
+}
+
+export interface DeviceEmployeeInput {
+  employeeId: number;
+  fullName: string;
+}
+
+/**
+ * Insert one employee row for a device user.
+ * Returns true when a new row was inserted, false when an employee with the
+ * same employee_id already existed. Existing rows are NEVER updated — a
+ * conflict does nothing, so re-running the sync is safe and idempotent.
+ * Only employee_id and full_name are written; every other column keeps its
+ * schema default (is_active = true) or stays NULL.
+ */
+export async function importDeviceEmployee(
+  client: PoolClient,
+  employee: DeviceEmployeeInput,
+): Promise<boolean> {
+  const result = await client.query(
+    `INSERT INTO employee (employee_id, full_name)
+     VALUES ($1, $2)
+     ON CONFLICT (employee_id) DO NOTHING
+     RETURNING employee_id`,
+    [employee.employeeId, employee.fullName],
+  );
+  return (result.rowCount ?? 0) > 0;
 }
 
 export interface DevicePunchInput {

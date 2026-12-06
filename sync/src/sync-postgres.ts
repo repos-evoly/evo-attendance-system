@@ -41,7 +41,11 @@
  * - getTime() is never called (known decoding issue); CMD_GET_TIME is not in
  *   the allowed set.
  * - Raw punches are append-only and de-duplicated by the database.
- * - Device user IDs are stored as-is; nothing is written to the HR employees table.
+ * - Device user IDs are stored as-is in `device_punches`.
+ * - Missing device users are also inserted into the HR `employee` table
+ *   (employee_id = device PIN, full_name = device name). Inserts are
+ *   insert-only: existing employee rows are NEVER updated, so re-running the
+ *   sync is idempotent and cannot overwrite HR data.
  *
  * This module exports `runSync()` so it can be reused both by the CLI (see the
  * entry guard at the bottom) and by the automatic scheduler (`sync-scheduler.ts`).
@@ -51,7 +55,7 @@ import { createSafeZKClient, type ISafeZKClient } from './safeClient.js';
 import type { DeviceInfo } from '@graphland/zkteco';
 import * as allowlistTransport from './allowlistTransport.js';
 import * as pgDb from './pgDb.js';
-import type { DevicePunchInput } from './pgDb.js';
+import type { DevicePunchInput, DeviceEmployeeInput } from './pgDb.js';
 import * as syncLock from './syncLock.js';
 import type { Pool, PoolClient } from 'pg';
 import * as path from 'node:path';
@@ -100,6 +104,7 @@ export interface SyncPersistence {
     },
   ): Promise<void>;
   insertDevicePunch(client: PoolClient, punch: DevicePunchInput): Promise<boolean>;
+  importDeviceEmployee(client: PoolClient, employee: DeviceEmployeeInput): Promise<boolean>;
   getPunchCheckpoint(client: PoolClient, deviceSerial: string | null): Promise<string | null>;
   countDevicePunches(client: PoolClient, deviceSerial: string | null): Promise<number>;
 }
@@ -219,6 +224,26 @@ function isRetryableTransportError(message: string): boolean {
   const text = message.toLowerCase();
   if (NON_RETRYABLE_PATTERNS.some((pattern) => text.includes(pattern))) return false;
   return TRANSIENT_PATTERNS.some((pattern) => text.includes(pattern));
+}
+
+/** PostgreSQL `employee.employee_id` is a 32-bit integer. */
+const MAX_EMPLOYEE_ID = 2147483647;
+
+/**
+ * Map a device user to an `employee` row. Returns null when the record cannot
+ * be imported safely: the PIN must be a positive integer that fits the
+ * employee_id column, and the name must be non-empty.
+ */
+function toDeviceEmployee(user: { pin: string; name: string }): DeviceEmployeeInput | null {
+  const pin = user.pin.trim();
+  if (!/^\d+$/.test(pin)) return null;
+  const employeeId = Number(pin);
+  if (!Number.isSafeInteger(employeeId) || employeeId <= 0 || employeeId > MAX_EMPLOYEE_ID) {
+    return null;
+  }
+  const fullName = user.name.trim();
+  if (fullName.length === 0) return null;
+  return { employeeId, fullName };
 }
 
 function delay(ms: number): Promise<void> {
@@ -349,6 +374,9 @@ export async function runSync(overrides: Partial<SyncDependencies> = {}): Promis
   let recordsNew = 0;
   let duplicatesSkipped = 0;
   let invalidSkipped = 0;
+  let employeesImported = 0;
+  let employeesAlreadyExisted = 0;
+  let employeesSkippedInvalid = 0;
   let deviceInfoText = '';
   let status: 'ok' | 'ok_with_warning' | 'failed' = 'ok';
   let warning: string | null = null;
@@ -414,13 +442,33 @@ export async function runSync(overrides: Partial<SyncDependencies> = {}): Promis
         log(`⚠ ${warning}`);
       }
 
-      // 3. Persist RAW punches in a single transaction. Idempotent: identical
-      //    records are skipped by the unique index. We intentionally persist
-      //    EVERY fetched record (no checkpoint filtering) to guarantee that a
-      //    backdated/re-emitted punch can never be dropped.
-      log('Persisting raw punches into PostgreSQL...');
+      // 3. Persist employee imports and RAW punches in a single transaction.
+      //    Employee inserts are insert-only (ON CONFLICT DO NOTHING): missing
+      //    device users are created, existing employee rows are never modified.
+      //    Punch inserts are idempotent: identical records are skipped by the
+      //    unique index. We intentionally persist EVERY fetched punch (no
+      //    checkpoint filtering) to guarantee that a backdated/re-emitted punch
+      //    can never be dropped.
+      log('Persisting employees and raw punches into PostgreSQL...');
       await dbClient!.query('BEGIN');
       try {
+        for (const user of users) {
+          const employee = toDeviceEmployee(user);
+          if (!employee) {
+            employeesSkippedInvalid++;
+            log(`  Skipping device user with invalid PIN/name: pin="${user.pin}" name="${user.name}"`);
+            continue;
+          }
+          const inserted = await deps.persistence.importDeviceEmployee(dbClient!, employee);
+          if (inserted) employeesImported++;
+          else employeesAlreadyExisted++;
+        }
+        log(
+          `Employees: ${employeesImported} imported, ` +
+            `${employeesAlreadyExisted} already existed, ` +
+            `${employeesSkippedInvalid} skipped (invalid PIN/name)`,
+        );
+
         for (const record of attendances) {
           const time = record.recordTime instanceof Date ? record.recordTime.getTime() : NaN;
           if (Number.isNaN(time)) {
@@ -444,7 +492,12 @@ export async function runSync(overrides: Partial<SyncDependencies> = {}): Promis
         await dbClient!.query('ROLLBACK');
         throw error;
       }
-      log(`✓ Persisted: ${recordsNew} new, ${duplicatesSkipped} duplicates skipped`);
+      log(`✓ Persisted: ${recordsNew} new punches, ${duplicatesSkipped} duplicates skipped`);
+      log(
+        `✓ Employees: ${employeesImported} imported, ` +
+          `${employeesAlreadyExisted} already existed, ` +
+          `${employeesSkippedInvalid} skipped (invalid PIN/name)`,
+      );
     })();
 
     // Await the WHOLE operation (device read with retries + transaction). We do
@@ -523,6 +576,11 @@ export async function runSync(overrides: Partial<SyncDependencies> = {}): Promis
   log(`Attendance records read: ${recordsSeen}`);
   log(`New records inserted: ${recordsNew}`);
   log(`Duplicates skipped: ${duplicatesSkipped}`);
+  log(`Employees imported: ${employeesImported}`);
+  log(`Employees already present: ${employeesAlreadyExisted}`);
+  if (employeesSkippedInvalid > 0) {
+    log(`Device users skipped (invalid PIN/name): ${employeesSkippedInvalid}`);
+  }
   if (invalidSkipped > 0) log(`Invalid records skipped: ${invalidSkipped}`);
   log(`Checkpoint before: ${checkpointBefore ?? '(none)'}`);
   log(`Checkpoint after: ${checkpointAfter ?? '(none)'}`);

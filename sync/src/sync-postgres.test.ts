@@ -21,13 +21,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { runSync, type SyncDependencies, type SyncPersistence } from './sync-postgres.js';
-import type { DevicePunchInput } from './pgDb.js';
+import type { DevicePunchInput, DeviceEmployeeInput } from './pgDb.js';
 import type { ISafeZKClient } from './safeClient.js';
 import type { DeviceInfo } from '@graphland/zkteco';
 import type { Pool, PoolClient } from 'pg';
 import * as syncLock from './syncLock.js';
 
 type PunchRow = DevicePunchInput;
+type EmployeeRow = DeviceEmployeeInput;
+type DeviceUser = { pin: string; name: string };
 type DeviceRecord = { deviceUserId: string; recordTime: Date; punch: number; status: number };
 
 interface RunRow {
@@ -47,6 +49,8 @@ interface RunRow {
 class FakeStore {
   committed: PunchRow[] = [];
   pending: PunchRow[] | null = null;
+  committedEmployees: EmployeeRow[] = [];
+  pendingEmployees: EmployeeRow[] | null = null;
   runs: RunRow[] = [];
   nextRunId = 1;
   /** When set, the Nth insert call throws (to simulate an interrupted sync). */
@@ -80,11 +84,17 @@ class FakeDbClient {
     const command = sql.trim().toUpperCase();
     if (command === 'BEGIN') {
       this.store.pending = [];
+      this.store.pendingEmployees = [];
     } else if (command === 'COMMIT') {
       if (this.store.pending) this.store.committed.push(...this.store.pending);
+      if (this.store.pendingEmployees) {
+        this.store.committedEmployees.push(...this.store.pendingEmployees);
+      }
       this.store.pending = null;
+      this.store.pendingEmployees = null;
     } else if (command === 'ROLLBACK') {
       this.store.pending = null;
+      this.store.pendingEmployees = null;
     }
     return { rows: [], rowCount: 0 };
   }
@@ -151,6 +161,16 @@ function makePersistence(store: FakeStore): SyncPersistence {
       return true;
     },
 
+    importDeviceEmployee: async (_client, employee) => {
+      if (!store.pendingEmployees) store.pendingEmployees = [];
+      const exists = [...store.committedEmployees, ...store.pendingEmployees].some(
+        (e) => e.employeeId === employee.employeeId,
+      );
+      if (exists) return false;
+      store.pendingEmployees.push(employee);
+      return true;
+    },
+
     getPunchCheckpoint: async (_client, deviceSerial) => store.checkpoint(deviceSerial),
 
     countDevicePunches: async (_client, deviceSerial) => store.count(deviceSerial),
@@ -164,7 +184,12 @@ class FakeDeviceClient implements ISafeZKClient {
 
   constructor(
     private readonly records: DeviceRecord[],
-    private readonly opts: { failConnect?: boolean; failFetch?: boolean; fetchError?: Error } = {},
+    private readonly opts: {
+      failConnect?: boolean;
+      failFetch?: boolean;
+      fetchError?: Error;
+      users?: DeviceUser[];
+    } = {},
   ) {}
 
   async connect(): Promise<void> {
@@ -189,8 +214,8 @@ class FakeDeviceClient implements ISafeZKClient {
     return new Date();
   }
 
-  async getUsers(): Promise<Array<{ pin: string; name: string }>> {
-    return [{ pin: '1', name: 'Alice' }];
+  async getUsers(): Promise<DeviceUser[]> {
+    return this.opts.users ?? [{ pin: '1', name: 'Alice' }];
   }
 
   async getUsersDetailed(): Promise<never[]> {
@@ -500,4 +525,77 @@ test('overall deadline: no device attempt starts once the timeout budget is exha
   assert.equal(store.poolEndCalls, 1, 'pool is still closed after a timeout');
   assert.equal(store.dbClientReleaseCalls, 1, 'db connection is still released after a timeout');
   assert.equal(fs.existsSync(lockFile), false, 'lock is released even when the deadline trips');
+});
+
+test('imports missing device users as employees and skips existing/invalid ones', async () => {
+  const store = new FakeStore();
+  // Employee 7 already exists in EVO (e.g. created manually) — must not be touched.
+  store.committedEmployees.push({ employeeId: 7, fullName: 'Existing Person' });
+
+  const users: DeviceUser[] = [
+    { pin: '7', name: 'Renamed On Device' }, // exists -> skipped, name NOT overwritten
+    { pin: '8', name: 'New Employee' }, // missing -> imported
+    { pin: '9', name: '  سارة  ' }, // missing -> imported, name trimmed
+    { pin: 'abc', name: 'Bad Pin' }, // invalid PIN -> skipped
+    { pin: '10', name: '   ' }, // empty name -> skipped
+    { pin: '0', name: 'Zero Pin' }, // non-positive -> skipped
+    { pin: '2147483648', name: 'Too Big' }, // exceeds int4 employee_id -> skipped
+  ];
+  const device = new FakeDeviceClient([], { users });
+
+  const exitCode = await runSync(makeDeps(store, device));
+
+  assert.equal(exitCode, 0);
+  assert.equal(store.runs[0]!.status, 'ok');
+  assert.deepEqual(
+    store.committedEmployees,
+    [
+      { employeeId: 7, fullName: 'Existing Person' },
+      { employeeId: 8, fullName: 'New Employee' },
+      { employeeId: 9, fullName: 'سارة' },
+    ],
+    'only missing employees are inserted; existing rows are never modified',
+  );
+});
+
+test('re-running the sync does not duplicate employees', async () => {
+  const store = new FakeStore();
+  const users: DeviceUser[] = [
+    { pin: '1', name: 'Alice' },
+    { pin: '2', name: 'Bob' },
+  ];
+  const device = new FakeDeviceClient([], { users });
+
+  assert.equal(await runSync(makeDeps(store, device)), 0);
+  assert.equal(store.committedEmployees.length, 2);
+
+  // Second run against the same store: both employees already exist.
+  const device2 = new FakeDeviceClient([], { users });
+  assert.equal(await runSync(makeDeps(store, device2)), 0);
+  assert.equal(store.committedEmployees.length, 2, 'no duplicates on re-run');
+  assert.equal(store.runs.length, 2);
+  assert.equal(store.runs[1]!.status, 'ok');
+});
+
+test('employee import failure rolls back punches and marks the run failed', async () => {
+  const store = new FakeStore();
+  const a = punch('1001', 2026, 1, 15, 9, 0, 0);
+  const device = new FakeDeviceClient([a.record]);
+  const deps = makeDeps(store, device);
+  const basePersistence = deps.persistence!;
+  deps.persistence = {
+    ...basePersistence,
+    importDeviceEmployee: async () => {
+      throw new Error('simulated employee import failure');
+    },
+  };
+
+  const exitCode = await runSync(deps);
+
+  assert.equal(exitCode, 1);
+  assert.equal(store.committed.length, 0, 'punches roll back with the employee import');
+  assert.equal(store.committedEmployees.length, 0);
+  assert.equal(store.runs[0]!.status, 'failed');
+  assert.match(store.runs[0]!.error ?? '', /simulated employee import failure/);
+  assert.equal(fs.existsSync(lockFile), false, 'lock should be released');
 });
