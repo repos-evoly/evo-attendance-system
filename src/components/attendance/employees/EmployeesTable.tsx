@@ -21,6 +21,8 @@ interface EmployeesTableProps {
   isLoading: boolean;
   error: string | null;
   onRetry: () => void;
+  /** When provided, each row shows an Edit action (ADMIN/HR only). */
+  onEdit?: (employee: Employee) => void;
 }
 
 export function EmployeesTable({
@@ -29,6 +31,7 @@ export function EmployeesTable({
   isLoading,
   error,
   onRetry,
+  onEdit,
 }: EmployeesTableProps) {
   const [query, setQuery] = useState("");
 
@@ -97,6 +100,7 @@ export function EmployeesTable({
                     employee={employee}
                     shiftLabel={getShiftName(shiftLookup, employee.shiftId)}
                     index={index}
+                    onEdit={onEdit}
                   />
                 ))}
               </tbody>

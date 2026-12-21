@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Pencil } from "lucide-react";
 import type { Employee } from "@/types/attendance/employee.types";
 import { EmployeeAvatar } from "./EmployeeAvatar";
 
@@ -11,12 +11,15 @@ interface EmployeeTableRowProps {
   employee: Employee;
   shiftLabel: string | null;
   index: number;
+  /** When provided, shows an Edit action for this employee. */
+  onEdit?: (employee: Employee) => void;
 }
 
 export function EmployeeTableRow({
   employee,
   shiftLabel,
   index,
+  onEdit,
 }: EmployeeTableRowProps) {
   const router = useRouter();
   const reduceMotion = useReducedMotion();
@@ -77,11 +80,26 @@ export function EmployeeTableRow({
       </td>
 
       <td className="py-3 pr-5 text-right">
-        <ArrowRight
-          size={16}
-          aria-hidden
-          className="ml-auto text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:text-violet-500"
-        />
+        <span className="inline-flex items-center gap-2">
+          {onEdit && (
+            <button
+              type="button"
+              aria-label={`Edit ${employee.fullName}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onEdit(employee);
+              }}
+              className="rounded-lg p-1.5 text-slate-300 transition-colors hover:bg-violet-50 hover:text-violet-600"
+            >
+              <Pencil size={15} aria-hidden />
+            </button>
+          )}
+          <ArrowRight
+            size={16}
+            aria-hidden
+            className="text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:text-violet-500"
+          />
+        </span>
       </td>
     </motion.tr>
   );

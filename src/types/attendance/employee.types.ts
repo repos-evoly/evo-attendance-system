@@ -31,6 +31,29 @@ export interface Employee {
   shiftId: number | null;
 }
 
+/** Body of `POST /api/v1/employees`. Only employeeId and fullName are required. */
+export interface CreateEmployeeRequest {
+  /** Device PIN / employee ID. Must be a positive integer. */
+  employeeId: number;
+  fullName: string;
+  department?: string;
+  jobTitle?: string;
+  phone?: string;
+  /** ISO date string (YYYY-MM-DD), optional. */
+  hireDate?: string;
+}
+
+/** Body of `PATCH /api/v1/employees/[employeeId]`. Employee ID is immutable. */
+export interface UpdateEmployeeRequest {
+  fullName: string;
+  department?: string;
+  jobTitle?: string;
+  phone?: string;
+  /** ISO date string; null or "" clears the column. */
+  hireDate?: string | null;
+  isActive?: boolean;
+}
+
 /**
  * Row shape returned by `GET /api/v1/shifts`.
  *

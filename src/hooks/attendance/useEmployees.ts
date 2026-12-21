@@ -2,13 +2,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type {
+  CreateEmployeeRequest,
   Employee,
   Shift,
+  UpdateEmployeeRequest,
 } from "@/types/attendance/employee.types";
 import {
   ApiError,
   fetchApiData,
   isAbortError,
+  patchApiData,
+  postApiData,
   toErrorMessage,
 } from "@/lib/attendance/api-client";
 
@@ -72,6 +76,85 @@ export function useEmployees(): UseEmployeesResult {
     error: isLoading ? null : snapshot?.error ?? null,
     refetch,
   };
+}
+
+export interface UseCreateEmployeeResult {
+  createEmployee: (input: CreateEmployeeRequest, onSuccess?: () => void) => void;
+  isPending: boolean;
+  error: string | null;
+}
+
+/**
+ * Creates an employee through `POST /api/v1/employees`.
+ * Restricted to ADMIN and HR roles on the server.
+ */
+export function useCreateEmployee(): UseCreateEmployeeResult {
+  const [isPending, setIsPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const createEmployee = useCallback(
+    (input: CreateEmployeeRequest, onSuccess?: () => void) => {
+      setIsPending(true);
+      setError(null);
+
+      postApiData<Employee>("/api/v1/employees", input)
+        .then(() => {
+          setIsPending(false);
+          onSuccess?.();
+        })
+        .catch((caught: unknown) => {
+          setIsPending(false);
+          setError(toErrorMessage(caught, "Failed to create the employee"));
+        });
+    },
+    []
+  );
+
+  return { createEmployee, isPending, error };
+}
+
+export interface UseUpdateEmployeeResult {
+  updateEmployee: (
+    employeeId: number,
+    input: UpdateEmployeeRequest,
+    onSuccess?: () => void,
+  ) => void;
+  isPending: boolean;
+  error: string | null;
+}
+
+/**
+ * Updates an employee through `PATCH /api/v1/employees/[employeeId]`.
+ * Restricted to ADMIN and HR roles on the server; the employee ID is taken
+ * from the URL path and cannot be changed by the request body.
+ */
+export function useUpdateEmployee(): UseUpdateEmployeeResult {
+  const [isPending, setIsPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const updateEmployee = useCallback(
+    (
+      employeeId: number,
+      input: UpdateEmployeeRequest,
+      onSuccess?: () => void,
+    ) => {
+      setIsPending(true);
+      setError(null);
+
+      patchApiData<Employee>(`/api/v1/employees/${employeeId}`, input)
+        .then(() => {
+          setIsPending(false);
+          onSuccess?.();
+        })
+        .catch((caught: unknown) => {
+          setIsPending(false);
+          setError(toErrorMessage(caught, "Failed to update the employee"));
+        });
+    },
+    []
+  );
+
+  return { updateEmployee, isPending, error };
 }
 
 export interface UseEmployeeResult {
