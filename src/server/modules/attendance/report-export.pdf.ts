@@ -133,8 +133,19 @@ export async function generateReportPdf(
   const descriptors = describeColumns(columns);
   const landscape = descriptors.length > LANDSCAPE_COLUMN_THRESHOLD;
 
+  const amiri = loadPdfFont(FONT_REGULAR);
+  const amiriBold = loadPdfFont(FONT_BOLD);
+
   const doc = new PDFDocument({
     size: "A4",
+    // pdfkit defaults the document font to the built-in "Helvetica" standard
+    // font, whose AFM data is require()d from pdfkit's package directory at
+    // runtime. That fails once pdfkit is bundled by Next.js because the
+    // standard-font files are not traced into the build output. Supplying
+    // the embedded Amiri font as the document default avoids the standard
+    // font loader entirely; every text run still sets Amiri/Amiri-Bold
+    // explicitly.
+    font: amiri as never,
     layout: landscape ? "landscape" : "portrait",
     margins: {
       top: PAGE_MARGIN,
@@ -150,8 +161,8 @@ export async function generateReportPdf(
     },
   });
 
-  doc.registerFont("Amiri", loadPdfFont(FONT_REGULAR) as never);
-  doc.registerFont("Amiri-Bold", loadPdfFont(FONT_BOLD) as never);
+  doc.registerFont("Amiri", amiri as never);
+  doc.registerFont("Amiri-Bold", amiriBold as never);
 
   const chunks: Buffer[] = [];
   const done = new Promise<Buffer>((resolve, reject) => {
