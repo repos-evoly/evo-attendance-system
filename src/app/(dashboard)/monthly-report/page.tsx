@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CircleCheck,
   Clock,
+  Download,
   TriangleExclamationPoint,
 } from "lucide-react";
 import { DashboardHeader } from "@/components/attendance/layout/DashboardHeader";
@@ -13,6 +14,7 @@ import { StatCard } from "@/components/attendance/shared/StatCard";
 import { ReportErrorState } from "@/components/attendance/shared/ReportStates";
 import { MonthlyReportFilters } from "@/components/attendance/reports/ReportFilters";
 import { MonthlyAttendanceTable } from "@/components/attendance/reports/MonthlyAttendanceTable";
+import { ExportReportDialog } from "@/components/attendance/reports/ExportReportDialog";
 import { useMonthlyAttendance } from "@/hooks/attendance/useMonthlyAttendance";
 import {
   currentLocalMonth,
@@ -36,6 +38,7 @@ interface MonthlyTotals {
  */
 export default function MonthlyReportPage() {
   const [month, setMonth] = useState(() => currentLocalMonth());
+  const [exportOpen, setExportOpen] = useState(false);
   const { data, isLoading, error, refetch } = useMonthlyAttendance(month);
 
   const rows = useMemo(() => data?.employees ?? [], [data]);
@@ -61,12 +64,41 @@ export default function MonthlyReportPage() {
     [rows]
   );
 
+  // First/last calendar day of the selected month, used to prefill the
+  // export dialog's date range.
+  const exportRange = useMemo(() => {
+    const [year, monthNum] = month.split("-").map(Number);
+    const lastDay = new Date(Date.UTC(year!, monthNum!, 0)).getUTCDate();
+
+    return {
+      from: `${month}-01`,
+      to: `${month}-${String(lastDay).padStart(2, "0")}`,
+    };
+  }, [month]);
+
   return (
     <>
       <DashboardHeader
         title="Monthly Attendance"
         description="Aggregated attendance totals for every active employee."
         breadcrumbs={[{ label: "Monthly Report" }]}
+        actions={
+          <button
+            type="button"
+            onClick={() => setExportOpen(true)}
+            className="inline-flex h-11 items-center gap-2 rounded-2xl bg-violet-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-violet-700"
+          >
+            <Download size={16} />
+            Export Report
+          </button>
+        }
+      />
+
+      <ExportReportDialog
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        defaultFrom={exportRange.from}
+        defaultTo={exportRange.to}
       />
 
       {error ? (
