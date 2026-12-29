@@ -1,0 +1,34 @@
+# Production overrides for docker-compose.yml.
+#
+# Usage on the server (run from the repository root):
+#   docker compose -f docker-compose.yml -f docker-compose.production.yml build app
+#   docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --no-deps app
+#   docker compose -f docker-compose.yml -f docker-compose.production.yml ps
+#
+# Everything not listed here is inherited unchanged from docker-compose.yml:
+# postgres:18 image, health checks, TZ, env_file, DATABASE_URL construction,
+# depends_on conditions, restart policies, the sync profile, and the
+# attendance_postgres_data volume.
+
+services:
+  app:
+    image: attendance-app:production
+    # Replace the inherited "3001:3000" mapping entirely; ports entries are
+    # merged (not replaced) by default, so !override is required.
+    ports: !override
+      - "4000:3000"
+
+  postgres:
+    # Remove the inherited "5436:5432" host port mapping completely so
+    # PostgreSQL stays reachable only inside the Docker network.
+    # An empty sequence alone would NOT remove inherited ports.
+    ports: !reset []
+
+  sync-auto:
+    image: attendance-app:production
+
+volumes:
+  # Pin the exact production volume name so the existing data volume is
+  # reused regardless of the checkout directory name on the server.
+  attendance_postgres_data:
+    name: app_attendance_postgres_data

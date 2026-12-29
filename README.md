@@ -40,6 +40,43 @@ cd sync
 npm ci --ignore-scripts
 ```
 
+## Docker deployment
+
+`docker-compose.yml` is the **local/base** configuration (app on `3001`,
+PostgreSQL on `5436`, image `attendance-app:test`).
+`docker-compose.production.yml` contains **production-only overrides** and is
+merged on top of the base file — it is tracked in Git, so the server never
+needs local edits or `git stash`.
+
+Local:
+
+```bash
+docker compose up -d --build
+```
+
+Production (on the server, from the repository root):
+
+```bash
+git pull --ff-only origin main
+
+docker compose -f docker-compose.yml -f docker-compose.production.yml build app
+
+docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --no-deps app
+
+docker compose -f docker-compose.yml -f docker-compose.production.yml ps
+```
+
+Production differences: app image `attendance-app:production`, app published
+on `4000`, and PostgreSQL has **no** published host port (internal Docker
+network only). The `attendance_postgres_data` volume keeps its existing
+production name, so data is preserved across deployments.
+
+To inspect the effective merged configuration before deploying:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.production.yml config
+```
+
 ## Isolation rule
 
 `sync/` is a **separate process** that talks to the device and to PostgreSQL.
